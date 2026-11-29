@@ -93,6 +93,72 @@ def mount_gopro_tab(parent, root):
     ttk.Button(diagnostics_row, text="Copy diagnostics", style="Dark.TButton",
                command=copy_log).pack(side="left")
 
+    def wireless_diagnostic():
+        if busy[0]:
+            report("An existing GoPro operation is running. Wait for it to finish before testing wireless.")
+            return
+        busy[0] = True
+        started_at[0] = time.monotonic()
+        active_mode[0] = "Wireless diagnostic"
+        log("=== Wireless diagnostic started (no recording; USB unchanged) ===")
+        report("Checking Windows Bluetooth and Wi-Fi...")
+        async def probe():
+            from open_gopro import WirelessGoPro
+            try:
+                from bleak import BleakScanner
+                log("STEP 1: Scanning Bluetooth LE devices for 12 seconds...")
+                devices = await asyncio.wait_for(BleakScanner.discover(timeout=12), timeout=20)
+                matches = [d for d in devices if any(s in (d.name or "").lower() for s in ("gopro", "hero"))]
+                if matches:
+                    for d in matches:
+                        log("BLE camera found: " + str(d.name) + " (" + str(d.address) + ")")
+                else:
+                    log("BLE scan: no GoPro name found. The camera may not be advertising or Windows may not expose its name.")
+            except Exception as exc:
+                log("BLE scan failed: " + type(exc).__name__ + ": " + str(exc))
+            log("STEP 2: Asking Open GoPro SDK to establish Bluetooth/Wi-Fi session...")
+            camera = WirelessGoPro()
+            try:
+                async with asyncio.timeout(65):
+                    async with camera as gopro:
+                        log("SDK wireless session opened.")
+                        log("STEP 3: Sending camera-info command over GoPro API...")
+                        response = await asyncio.wait_for(gopro.http_command.get_camera_info(), timeout=12)
+                        if not response.ok:
+                            raise RuntimeError("Camera-info command rejected: " + str(response))
+                        log("SUCCESS: Wireless camera API responded: " + str(response.data))
+                        report("Wireless connection verified. Camera commands are working.")
+            except TimeoutError:
+                log("FAILED: SDK wireless session or camera API timed out. Bluetooth discovery, Wi-Fi switching or HTTP communication did not complete.")
+                report("Wireless diagnostic timed out. Copy diagnostics to identify the last completed step.")
+            except Exception as exc:
+                log("FAILED: " + type(exc).__name__ + ": " + str(exc))
+                log(traceback.format_exc()[-1600:])
+                report("Wireless diagnostic failed: " + str(exc))
+        def worker():
+            try:
+                for label, command in [
+                    ("Windows Wi-Fi adapters", "Get-NetAdapter | Where-Object {$_.InterfaceDescription -match 'Wireless|Wi-Fi|802.11'} | Select-Object Name,Status,InterfaceDescription | Format-Table -AutoSize"),
+                    ("Wi-Fi connection", "netsh wlan show interfaces"),
+                    ("GoPro paired devices", "Get-PnpDevice -Class Bluetooth | Where-Object {$_.FriendlyName -match 'GoPro|HERO'} | Select-Object Status,FriendlyName | Format-Table -AutoSize"),
+                ]:
+                    try:
+                        result = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=12, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        log(label + ":\n" + (result.stdout.strip() or result.stderr.strip() or "No matching information"))
+                    except Exception as exc:
+                        log(label + " failed: " + str(exc))
+                asyncio.run(probe())
+            except Exception as exc:
+                log("Diagnostic error: " + type(exc).__name__ + ": " + str(exc))
+                report("Wireless diagnostic failed: " + str(exc))
+            finally:
+                busy[0] = False
+                log("=== Wireless diagnostic finished ===")
+        threading.Thread(target=worker, daemon=True).start()
+
+    ttk.Button(diagnostics_row, text="Test wireless SDK", style="Dark.TButton",
+               command=wireless_diagnostic).pack(side="left", padx=(0, 8))
+
     def launch(action):
         if busy[0]:
             elapsed = int(time.monotonic() - started_at[0])
