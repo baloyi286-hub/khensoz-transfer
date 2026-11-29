@@ -66,7 +66,7 @@ class GoProLiveRecorder:
                 target = folder / ("GoPro-Live-" + stamp + "-" + str(index) + ".mp4")
                 index += 1
             partial = target.with_suffix(".recording.mp4")
-            cmd = [ffmpeg_executable(), "-hide_banner", "-nostdin", "-y",
+            cmd = [ffmpeg_executable(), "-hide_banner", "-y",
                    "-f", "dshow", "-rtbufsize", "256M",
                    "-i", "video=" + device,
                    "-map", "0:v:0", "-an",
