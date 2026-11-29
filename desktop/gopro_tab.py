@@ -122,12 +122,14 @@ def mount_gopro_tab(parent, root):
             # from Windows Wi-Fi switching. No credentials are printed.
             log("STEP 2: Connecting Bluetooth control channel (BLE only)...")
             report("Connecting GoPro Bluetooth control channel...")
+            stage = "Bluetooth GATT connection"
             try:
                 ble = WirelessGoPro(target="8755", interfaces={WirelessGoPro.Interface.BLE})
                 async with asyncio.timeout(45):
                     async with ble as camera:
                         log("STEP 2 OK: Bluetooth GATT session established.")
                         report("Bluetooth connected. Requesting camera information...")
+                        stage = "Bluetooth hardware-info command"
                         log("STEP 3: Reading camera hardware info over Bluetooth...")
                         info = await asyncio.wait_for(camera.ble_command.get_hardware_info(), timeout=12)
                         if not info.ok:
@@ -137,6 +139,7 @@ def mount_gopro_tab(parent, root):
                         ssid = getattr(hardware, "ap_ssid", None)
                         if ssid:
                             log("Camera Wi-Fi SSID: " + str(ssid))
+                        stage = "Bluetooth Wi-Fi activation command"
                         log("STEP 4: Requesting camera Wi-Fi access point activation...")
                         result = await asyncio.wait_for(camera.ble_command.enable_wifi_ap(enable=True), timeout=12)
                         if not result.ok:
@@ -145,11 +148,12 @@ def mount_gopro_tab(parent, root):
                         report("GoPro Wi-Fi activation accepted. Checking network visibility...")
                         await asyncio.sleep(4)
             except TimeoutError:
-                log("FAILED during STEP 2-4: Bluetooth connect, hardware info or Wi-Fi activation timed out.")
-                report("Bluetooth control timed out; see last completed step.")
+                log("TIMEOUT during: " + stage)
+                log("BLE discovery succeeded, but this stage did not complete. Check that GoPro is not connected to Quik or another BLE controller.")
+                report("Wireless timeout: " + stage)
                 return
             except Exception as exc:
-                log("FAILED during STEP 2-4: " + type(exc).__name__ + ": " + str(exc))
+                log("FAILED during " + stage + ": " + type(exc).__name__ + ": " + str(exc))
                 log(traceback.format_exc()[-1200:])
                 report("Bluetooth control failed; see diagnostic log.")
                 return
