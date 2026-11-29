@@ -116,7 +116,7 @@ def mount_gopro_tab(parent, root):
             report("Discovering GoPro control connection...")
             # Explicit timeout avoids indefinite hangs when Windows recognizes a
             # USB device but the Open GoPro command transport is unavailable.
-            async with asyncio.timeout(75):
+            async with asyncio.timeout(75 if action == 'check' else duration + 75):
              async with camera as gopro:
                 log("SDK session opened; testing camera HTTP command channel")
                 report("Camera transport opened. Checking command channel...")
