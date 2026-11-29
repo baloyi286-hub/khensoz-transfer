@@ -322,6 +322,113 @@ def mount_gopro_tab(parent, root):
                command=lambda: launch("check")).pack(side="left", padx=(0, 8))
     ttk.Button(row, text="Record + download", style="Dark.TButton",
                command=lambda: launch("record")).pack(side="left")
+
+    # Direct USB webcam capture is intentionally independent of Open GoPro
+    # shutter commands and the existing USB record/download workflow.
+    ttk.Separator(parent, orient="horizontal").pack(fill="x", pady=(12, 12))
+    ttk.Label(parent, text="GoPro Live to PC (no camera SD recording)",
+              style="Dark.TLabel", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+    ttk.Label(parent,
+              text="Requires GoPro Webcam or another Windows DirectShow camera source. "
+                   "Captures video straight to your selected PC folder while recording. "
+                   "This mode does not send a GoPro shutter command; audio is not captured.",
+              style="Dark.TLabel", wraplength=780).pack(anchor="w", pady=(4, 8))
+    live_source = tk.StringVar()
+    live_status = tk.StringVar(value="Not recording")
+    live_recorder = [None]
+    live_busy = [False]
+    ttk.Label(parent, text="Live video source", style="Dark.TLabel").pack(anchor="w")
+    live_combo = ttk.Combobox(parent, textvariable=live_source, state="readonly", width=62)
+    live_combo.pack(anchor="w", pady=(3, 8))
+    ttk.Label(parent, textvariable=live_status, style="Dark.TLabel",
+              wraplength=780).pack(anchor="w", pady=(4, 8))
+    live_buttons = ttk.Frame(parent, style="Dark.TFrame")
+    live_buttons.pack(anchor="w", pady=(0, 10))
+
+    def refresh_sources():
+        live_status.set("Looking for Windows webcam video sources...")
+        def worker():
+            try:
+                from gopro_live import capture_devices
+                devices = capture_devices()
+                def update():
+                    live_combo.configure(values=devices)
+                    preferred = next((name for name in devices if "gopro" in name.lower()), None)
+                    if preferred:
+                        live_source.set(preferred)
+                    elif devices and live_source.get() not in devices:
+                        live_source.set(devices[0])
+                    live_status.set(
+                        str(len(devices)) + " video source(s) found. Select the GoPro webcam source."
+                        if devices else
+                        "No webcam source found. Install/start GoPro Webcam, connect the camera by USB, then refresh.")
+                root.after(0, update)
+            except Exception as exc:
+                root.after(0, lambda message=str(exc): live_status.set("Camera discovery failed: " + message))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def poll_live():
+        recorder = live_recorder[0]
+        if recorder is None:
+            return
+        progress = recorder.progress()
+        if progress is None:
+            return
+        if not progress["running"]:
+            live_status.set("Capture stopped unexpectedly. Click Stop & save to inspect the result.")
+            return
+        live_status.set(
+            "Recording directly to laptop: " + str(progress["seconds"]) + "s, " +
+            f'{progress["bytes"] / 1048576:.1f} MB written')
+        root.after(1000, poll_live)
+
+    def start_live():
+        if live_busy[0] or live_recorder[0] is not None:
+            return
+        if not live_source.get():
+            live_status.set("Choose a GoPro webcam video source first.")
+            return
+        live_busy[0] = True
+        live_status.set("Starting live capture...")
+        def worker():
+            try:
+                from gopro_live import GoProLiveRecorder
+                recorder = GoProLiveRecorder()
+                path = recorder.start(live_source.get(), output.get())
+                def started():
+                    live_recorder[0] = recorder
+                    live_status.set("Recording directly to laptop: " + path)
+                    poll_live()
+                root.after(0, started)
+            except Exception as exc:
+                root.after(0, lambda message=str(exc): live_status.set("Live capture failed: " + message))
+            finally:
+                live_busy[0] = False
+        threading.Thread(target=worker, daemon=True).start()
+
+    def stop_live():
+        recorder = live_recorder[0]
+        if recorder is None or live_busy[0]:
+            return
+        live_busy[0] = True
+        live_status.set("Finalizing video on laptop...")
+        def worker():
+            try:
+                saved = recorder.stop()
+                root.after(0, lambda: live_status.set("Saved on laptop: " + saved))
+            except Exception as exc:
+                root.after(0, lambda message=str(exc): live_status.set("Stop/save error: " + message))
+            finally:
+                live_recorder[0] = None
+                live_busy[0] = False
+        threading.Thread(target=worker, daemon=True).start()
+
+    ttk.Button(live_buttons, text="Find video sources", style="Dark.TButton",
+               command=refresh_sources).pack(side="left", padx=(0, 8))
+    ttk.Button(live_buttons, text="Start live to PC", style="Dark.TButton",
+               command=start_live).pack(side="left", padx=(0, 8))
+    ttk.Button(live_buttons, text="Stop & save", style="Dark.TButton",
+               command=stop_live).pack(side="left")
     ttk.Label(parent, text="Advanced controls, live preview, continuous PC capture, "
               "and camera media browser will follow after hardware validation. "
               "Wi-Fi/Bluetooth discovery may temporarily change the PC network connection.",
