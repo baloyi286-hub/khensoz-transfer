@@ -5,6 +5,7 @@ when the optional GoPro dependencies or a camera are unavailable.
 """
 import asyncio
 import threading
+import time
 import platform
 import subprocess
 import traceback
@@ -20,6 +21,8 @@ def mount_gopro_tab(parent, root):
     seconds = tk.StringVar(value="10")
     output = tk.StringVar(value=str(Path.home() / "Videos" / "GoPro"))
     busy = [False]
+    started_at = [0.0]
+    active_mode = ['']
     diagnostic_log = []
     def log(message):
         diagnostic_log.append(message)
@@ -27,7 +30,7 @@ def mount_gopro_tab(parent, root):
         def display():
             details.configure(state="normal")
             details.delete("1.0", "end")
-            details.insert("1.0", "\\n".join(diagnostic_log))
+            details.insert("1.0", "\n".join(diagnostic_log))
             details.configure(state="disabled")
         root.after(0, display)
     def diagnose():
@@ -46,7 +49,7 @@ def mount_gopro_tab(parent, root):
                     p = subprocess.run(["powershell", "-NoProfile", "-Command", cmd],
                                        capture_output=True, text=True, timeout=15,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    log(label + ":\\n" + (p.stdout.strip() or p.stderr.strip() or "No matching devices"))
+                    log(label + ":\n" + (p.stdout.strip() or p.stderr.strip() or "No matching devices"))
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     log(label + ": " + str(exc))
             log("Diagnostics complete. Camera discovery requires Test connection.")
@@ -86,13 +89,15 @@ def mount_gopro_tab(parent, root):
                command=diagnose).pack(side="left", padx=(0, 8))
     def copy_log():
         root.clipboard_clear()
-        root.clipboard_append("\\n".join(diagnostic_log))
+        root.clipboard_append("\n".join(diagnostic_log))
     ttk.Button(diagnostics_row, text="Copy diagnostics", style="Dark.TButton",
                command=copy_log).pack(side="left")
 
     def launch(action):
         if busy[0]:
-            messagebox.showinfo("GoPro busy", "Wait for the current GoPro operation to finish.")
+            elapsed = int(time.monotonic() - started_at[0])
+            report(f"{active_mode[0]} connection pending ({elapsed}s). Waiting for SDK timeout.")
+            log(f"Connection pending after {elapsed}s. Wait for this attempt to finish before retrying.")
             return
         try:
             duration = int(seconds.get())
@@ -104,6 +109,8 @@ def mount_gopro_tab(parent, root):
         mode = connection.get()
         folder = Path(output.get()).expanduser()
         busy[0] = True
+        started_at[0] = time.monotonic()
+        active_mode[0] = mode
         log('Starting ' + action + ' via ' + mode)
 
         async def operate():
@@ -184,6 +191,7 @@ def mount_gopro_tab(parent, root):
                 report("GoPro error: " + str(exc))
             finally:
                 busy[0] = False
+                if mode != "USB": log("Wireless operation finished; controls available again.")
 
         threading.Thread(target=work, daemon=True).start()
 
