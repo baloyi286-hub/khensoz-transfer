@@ -104,37 +104,88 @@ def mount_gopro_tab(parent, root):
         report("Checking Windows Bluetooth and Wi-Fi...")
         async def probe():
             from open_gopro import WirelessGoPro
+            from bleak import BleakScanner
+            log("STEP 1: Discovering GoPro 8755 using Bluetooth LE...")
             try:
-                from bleak import BleakScanner
-                log("STEP 1: Scanning Bluetooth LE devices for 12 seconds...")
-                devices = await asyncio.wait_for(BleakScanner.discover(timeout=12), timeout=20)
-                matches = [d for d in devices if any(s in (d.name or "").lower() for s in ("gopro", "hero"))]
-                if matches:
-                    for d in matches:
-                        log("BLE camera found: " + str(d.name) + " (" + str(d.address) + ")")
-                else:
-                    log("BLE scan: no GoPro name found. The camera may not be advertising or Windows may not expose its name.")
+                devices = await asyncio.wait_for(BleakScanner.discover(timeout=10), timeout=16)
+                matches = [d for d in devices if "gopro" in (d.name or "").lower()]
+                for device in matches:
+                    log("Discovered: " + str(device.name) + " (" + str(device.address) + ")")
+                if not matches:
+                    raise RuntimeError("No GoPro advertisements detected. Enable camera wireless pairing.")
             except Exception as exc:
-                log("BLE scan failed: " + type(exc).__name__ + ": " + str(exc))
-            log("STEP 2: Asking Open GoPro SDK to establish Bluetooth/Wi-Fi session...")
-            camera = WirelessGoPro()
+                log("STEP 1 FAILED: " + type(exc).__name__ + ": " + str(exc))
+                report("Bluetooth discovery failed.")
+                return
+
+            # The SDK's BLE-only mode isolates pairing and GATT initialization
+            # from Windows Wi-Fi switching. No credentials are printed.
+            log("STEP 2: Connecting Bluetooth control channel (BLE only)...")
+            report("Connecting GoPro Bluetooth control channel...")
             try:
-                async with asyncio.timeout(65):
-                    async with camera as gopro:
-                        log("SDK wireless session opened.")
-                        log("STEP 3: Sending camera-info command over GoPro API...")
-                        response = await asyncio.wait_for(gopro.http_command.get_camera_info(), timeout=12)
-                        if not response.ok:
-                            raise RuntimeError("Camera-info command rejected: " + str(response))
-                        log("SUCCESS: Wireless camera API responded: " + str(response.data))
-                        report("Wireless connection verified. Camera commands are working.")
+                ble = WirelessGoPro(target="8755", interfaces={WirelessGoPro.Interface.BLE})
+                async with asyncio.timeout(45):
+                    async with ble as camera:
+                        log("STEP 2 OK: Bluetooth GATT session established.")
+                        report("Bluetooth connected. Requesting camera information...")
+                        log("STEP 3: Reading camera hardware info over Bluetooth...")
+                        info = await asyncio.wait_for(camera.ble_command.get_hardware_info(), timeout=12)
+                        if not info.ok:
+                            raise RuntimeError("Camera rejected hardware-info command: " + str(info))
+                        hardware = info.data
+                        log("STEP 3 OK: Camera responds to BLE commands.")
+                        ssid = getattr(hardware, "ap_ssid", None)
+                        if ssid:
+                            log("Camera Wi-Fi SSID: " + str(ssid))
+                        log("STEP 4: Requesting camera Wi-Fi access point activation...")
+                        result = await asyncio.wait_for(camera.ble_command.enable_wifi_ap(enable=True), timeout=12)
+                        if not result.ok:
+                            raise RuntimeError("Camera rejected Wi-Fi activation: " + str(result))
+                        log("STEP 4 OK: Camera accepted Wi-Fi activation command.")
+                        report("GoPro Wi-Fi activation accepted. Checking network visibility...")
+                        await asyncio.sleep(4)
             except TimeoutError:
-                log("FAILED: SDK wireless session or camera API timed out. Bluetooth discovery, Wi-Fi switching or HTTP communication did not complete.")
-                report("Wireless diagnostic timed out. Copy diagnostics to identify the last completed step.")
+                log("FAILED during STEP 2-4: Bluetooth connect, hardware info or Wi-Fi activation timed out.")
+                report("Bluetooth control timed out; see last completed step.")
+                return
             except Exception as exc:
-                log("FAILED: " + type(exc).__name__ + ": " + str(exc))
-                log(traceback.format_exc()[-1600:])
-                report("Wireless diagnostic failed: " + str(exc))
+                log("FAILED during STEP 2-4: " + type(exc).__name__ + ": " + str(exc))
+                log(traceback.format_exc()[-1200:])
+                report("Bluetooth control failed; see diagnostic log.")
+                return
+
+            log("STEP 5: Checking Windows visible Wi-Fi networks...")
+            try:
+                scan = subprocess.run(["netsh", "wlan", "show", "networks", "mode=bssid"],
+                                      capture_output=True, text=True, timeout=15,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                names = [line.strip() for line in scan.stdout.splitlines() if line.strip().startswith("SSID ")]
+                matching = [line for line in names if "gopro" in line.lower() or (ssid and str(ssid).lower() in line.lower())]
+                log("Visible GoPro SSIDs: " + ("; ".join(matching) if matching else "none found"))
+            except Exception as exc:
+                log("Wi-Fi scan error: " + str(exc))
+
+            log("STEP 6: Opening full GoPro BLE + Wi-Fi SDK session...")
+            report("Connecting Windows Wi-Fi to GoPro using SDK...")
+            try:
+                wireless = WirelessGoPro(target="8755", host_wifi_interface="Wi-Fi",
+                                        interfaces={WirelessGoPro.Interface.BLE, WirelessGoPro.Interface.WIFI_AP})
+                async with asyncio.timeout(75):
+                    async with wireless as camera:
+                        log("STEP 6 OK: SDK connected over Bluetooth and Wi-Fi.")
+                        log("STEP 7: Checking camera HTTP command response...")
+                        response = await asyncio.wait_for(camera.http_command.get_camera_info(), timeout=15)
+                        if not response.ok:
+                            raise RuntimeError("Camera HTTP command failed: " + str(response))
+                        log("STEP 7 OK: Camera HTTP API responds. Wireless control ready.")
+                        report("SUCCESS: Wireless camera control verified.")
+            except TimeoutError:
+                log("FAILED at STEP 6/7: Full Wi-Fi connection or camera HTTP request timed out.")
+                report("Wi-Fi setup timed out. See diagnostic log.")
+            except Exception as exc:
+                log("FAILED at STEP 6/7: " + type(exc).__name__ + ": " + str(exc))
+                log(traceback.format_exc()[-1400:])
+                report("Wi-Fi connection failed. See diagnostic log.")
         def worker():
             try:
                 for label, command in [
