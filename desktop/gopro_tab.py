@@ -110,32 +110,43 @@ def mount_gopro_tab(parent, root):
             from open_gopro import WiredGoPro, WirelessGoPro
             # Use a fresh connection per operation to avoid sharing an asyncio
             # loop with tkinter. The SDK closes the camera on context exit.
+            log("Loading GoPro transport: " + mode)
             camera = WiredGoPro() if mode == "USB" else WirelessGoPro()
-            async with camera as gopro:
-                report("Connected. Camera ready.")
-                log("Camera connected via " + mode)
+            log("Opening SDK camera session (discovery + initialization)...")
+            report("Discovering GoPro control connection...")
+            # Explicit timeout avoids indefinite hangs when Windows recognizes a
+            # USB device but the Open GoPro command transport is unavailable.
+            async with asyncio.timeout(75):
+             async with camera as gopro:
+                log("SDK session opened; testing camera HTTP command channel")
+                report("Camera transport opened. Checking command channel...")
                 if action == "check":
-                    response = await gopro.http_command.get_camera_info()
+                    log("Requesting camera info over GoPro HTTP API...")
+                    response = await asyncio.wait_for(gopro.http_command.get_camera_info(), timeout=15)
                     if not response.ok:
                         raise RuntimeError(str(response))
-                    report("Connected: " + str(response.data))
+                    log("Camera info received successfully: " + str(response.data))
+                    report("Control connection verified: " + str(response.data))
                     return
                 folder.mkdir(parents=True, exist_ok=True)
                 # Native capture happens on the camera's SD card.
                 report("Starting camera recording...")
                 from open_gopro import Params
-                start = await gopro.http_command.set_shutter(shutter=Params.Toggle.ENABLE)
+                log("Sending shutter ENABLE command...")
+                start = await asyncio.wait_for(gopro.http_command.set_shutter(shutter=Params.Toggle.ENABLE), timeout=15)
                 if not start.ok:
                     raise RuntimeError(str(start))
                 try:
                     report(f"Recording on GoPro for {duration} seconds...")
                     await asyncio.sleep(duration)
                 finally:
-                    stop = await gopro.http_command.set_shutter(shutter=Params.Toggle.DISABLE)
+                    log("Sending shutter DISABLE command...")
+                    stop = await asyncio.wait_for(gopro.http_command.set_shutter(shutter=Params.Toggle.DISABLE), timeout=15)
                     if not stop.ok:
                         raise RuntimeError("Could not confirm recording stopped: " + str(stop))
                 report("Recording stopped. Looking up last video...")
-                last = await gopro.http_command.get_last_captured_media()
+                log("Requesting last captured media...")
+                last = await asyncio.wait_for(gopro.http_command.get_last_captured_media(), timeout=20)
                 if not last.ok:
                     raise RuntimeError(str(last))
                 # Last-captured media is modelled as a MediaPath; field names
@@ -159,6 +170,9 @@ def mount_gopro_tab(parent, root):
         def work():
             try:
                 asyncio.run(operate())
+            except TimeoutError:
+                log("TIMEOUT: GoPro SDK did not complete the requested connection or command within the timeout. Windows USB detection alone does not confirm Open GoPro API access.")
+                report("GoPro control timed out. Run diagnostics and copy the log.")
             except ImportError as exc:
                 log("ImportError: " + str(exc))
                 report("GoPro SDK unavailable: " + str(exc) + ". Install open-gopro.")
